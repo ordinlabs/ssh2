@@ -63,3 +63,4 @@ Changes in this fork beyond upstream:
 - SFTP `destroy()` sends `exit-status` and `EOF` before channel close
 - `disconnect()` supports custom reason, message, and language parameters
 - TypeScript type declarations
+- Server `proxyProtocol` option: reads a PROXY protocol v1/v2 header (e.g. from an AWS NLB) and reports the real client address as `info.ip`, with the proxy's address as `info.proxyAddress`. Connections that error before the header is read are closed instead of crashing the process.
