@@ -1,10 +1,10 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const net = require('net');
+const { PassThrough } = require('stream');
 const { inspect } = require('util');
 
+const { BaseAgent } = require('../lib/agent.js');
 const {
   fixture,
   mustCall,
@@ -263,34 +263,21 @@ const serverCfg = { hostKeys: [ fixture('ssh_host_rsa_key') ] };
 }
 
 {
-  const { join } = require('path');
-  const { tmpdir } = require('os');
-
-  const agentSockPath = process.platform === 'win32'
-    ? `\\\\.\\pipe\\ssh2-test-agent-${process.pid}`
-    : join(tmpdir(), `ssh2-test-agent-${process.pid}.sock`);
-
-  const isWin = process.platform === 'win32';
-
-  if (!isWin && fs.existsSync(agentSockPath))
-    fs.unlinkSync(agentSockPath);
-
-  // Fake agent: echoes back whatever it receives
-  const agentServer = net.createServer(mustCall((sock) => {
-    sock.on('data', mustCallAtLeast((data) => {
-      sock.write(data);
-    }));
-  }));
-
-  agentServer.listen(agentSockPath);
+  // The client's agent: echoes back whatever the server sends through the
+  // forwarded agent channel
+  class EchoAgent extends BaseAgent {
+    getIdentities(cb) {
+      cb(null, []);
+    }
+    getStream(cb) {
+      cb(null, new PassThrough());
+    }
+  }
 
   const { client, server } = setup_(
     'Server-initiated openssh_authAgent channel',
     {
-      client: {
-        ...clientCfg,
-        agent: agentSockPath,
-      },
+      client: { ...clientCfg, agent: new EchoAgent() },
       server: serverCfg,
       debug,
     },
@@ -302,23 +289,22 @@ const serverCfg = { hostKeys: [ fixture('ssh_host_rsa_key') ] };
     })).on('ready', mustCall(() => {
       conn.on('session', mustCall((accept, reject) => {
         accept().on('auth-agent', mustCall((accept, reject) => {
-          accept && accept();
+          accept();
         })).on('exec', mustCall((accept, reject, info) => {
           const stream = accept();
-          stream.exit(0);
-          stream.end();
-
           conn.openssh_authAgent(mustCall((err, agentStream) => {
             assert(!err, `Unexpected openssh_authAgent error: ${err}`);
-
             const testData = 'agent-ping';
+            let received = '';
             agentStream.on('data', mustCallAtLeast((data) => {
-              assert(data.toString() === testData,
-                `Expected '${testData}', got: '${data}'`);
+              received += data;
+              if (received.length < testData.length)
+                return;
+              assert(received === testData,
+                     `Expected '${testData}', got: '${received}'`);
+              stream.exit(0);
+              stream.end();
               conn.end();
-              agentServer.close();
-              if (!isWin && fs.existsSync(agentSockPath))
-                fs.unlinkSync(agentSockPath);
             }));
             agentStream.write(testData);
           }));

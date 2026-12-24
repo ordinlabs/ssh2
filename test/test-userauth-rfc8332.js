@@ -1,115 +1,96 @@
 'use strict';
 
-// Test for RFC 8332 Section 3 compliance: server correctly handles clients
-// that put 'ssh-rsa' in the packet algorithm field but 'rsa-sha2-256' or
-// 'rsa-sha2-512' in the signature blob's algorithm identifier.
-//
-// This tests the fix in handlers.misc.js that properly unwraps the signature
-// blob regardless of whether its embedded algorithm matches the packet-level
-// algorithm field.
-//
-// NOTE: The true mismatch scenario (packet algo='ssh-rsa', sig blob
-// algo='rsa-sha2-256') cannot be easily reproduced with the ssh2 client since
-// it always writes the same algorithm in both places. The mismatch case has
-// been verified with real clients (TablePlus/libssh) that exhibit this
-// behavior per RFC 8332 Section 3. These tests serve as regression tests to
-// ensure the unwrapping logic doesn't break the normal paths.
+// RFC 8332 section 3: an RSA signature names the algorithm it was made with,
+// which can differ from the one in the request. Some clients (libssh, e.g.
+// TablePlus) request 'ssh-rsa' and sign with 'rsa-sha2-256'.
 
 const assert = require('assert');
+const handlers = require('../lib/protocol/handlers.misc.js');
+const { MESSAGE } = require('../lib/protocol/constants.js');
+const { fixtureKey, mustCall } = require('./common.js');
 
-const {
-  fixtureKey,
-  mustCall,
-  setup,
-} = require('./common.js');
+const HASH_ALGOS = {
+  'ssh-rsa': 'sha1',
+  'rsa-sha2-256': 'sha256',
+  'rsa-sha2-512': 'sha512',
+};
 
-const serverCfg = { hostKeys: [fixtureKey('ssh_host_rsa_key').raw] };
-const debug = false;
+const sessionID = Buffer.from('fake session id');
+const key = fixtureKey('openssh_new_rsa').key;
 
-// Test 1: Normal RSA auth still works (baseline regression test)
-// The ssh2 client uses rsa-sha2-256 when supported, putting 'rsa-sha2-256'
-// in both the packet algo field and the signature blob. This should still work.
-{
-  const clientKey = fixtureKey('openssh_new_rsa');
-  const username = 'RFC8332 Baseline';
-
-  const { server } = setup(
-    'RFC 8332 - baseline: rsa-sha2-256 in both packet and sig blob',
-    {
-      client: { username, privateKey: clientKey.raw },
-      server: serverCfg,
-      debug,
-    }
-  );
-
-  server.on('connection', mustCall((conn) => {
-    conn.on('authentication', mustCall((ctx) => {
-      if (ctx.method === 'none')
-        return ctx.reject();
-
-      assert(ctx.method === 'publickey',
-             `Wrong auth method: ${ctx.method}`);
-
-      if (ctx.signature) {
-        const result =
-          clientKey.key.verify(ctx.blob, ctx.signature, ctx.hashAlgo);
-        assert(result === true,
-               `Could not verify publickey signature (hashAlgo: ${ctx.hashAlgo})`);
-      }
-      ctx.accept();
-    }, 3)).on('ready', mustCall(() => {
-      conn.end();
-    }));
-  }));
+function sshString(value) {
+  const buf = Buffer.from(value);
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(buf.length, 0);
+  return Buffer.concat([ len, buf ]);
 }
 
-// Test 2: RSA auth with ssh-rsa packet algo (SHA-1 signature)
-// Forces the client to use plain ssh-rsa (SHA-1), testing that the
-// unwrapping still works when packet algo and sig blob algo match as 'ssh-rsa'.
-{
-  const clientKey = fixtureKey('openssh_new_rsa');
-  const username = 'RFC8332 SSH-RSA';
+// Builds a USERAUTH_REQUEST whose request names `keyAlgo` and whose signature
+// is made with, and names, `sigAlgo`
+function userauthRequest(method, keyAlgo, sigAlgo, sigName = sigAlgo) {
+  const fields = [
+    Buffer.from([ MESSAGE.USERAUTH_REQUEST ]),
+    sshString('user'),
+    sshString('ssh-connection'),
+    sshString(method),
+  ];
+  if (method === 'publickey')
+    fields.push(Buffer.from([ 1 ]));
+  fields.push(sshString(keyAlgo), sshString(key.getPublicSSH()));
+  if (method === 'hostbased')
+    fields.push(sshString('client.example.com'), sshString('clientuser'));
+  const signed = Buffer.concat(fields);
+  const data = Buffer.concat([ sshString(sessionID), signed ]);
+  const signature = key.sign(data, HASH_ALGOS[sigAlgo]);
+  assert(!(signature instanceof Error), `Could not sign: ${signature}`);
+  return Buffer.concat([
+    signed,
+    sshString(Buffer.concat([ sshString(sigName), sshString(signature) ])),
+  ]);
+}
 
-  const { server } = setup(
-    'RFC 8332 - ssh-rsa in both packet and sig blob (SHA-1)',
-    {
-      client: {
-        username,
-        privateKey: clientKey.raw,
-        algorithms: {
-          // Exclude rsa-sha2-* from server host key algos to prevent the
-          // client from negotiating them
-          serverHostKey: [
-            'ssh-rsa',
-            'ecdsa-sha2-nistp256',
-            'ecdsa-sha2-nistp384',
-            'ecdsa-sha2-nistp521',
-            'ssh-ed25519',
-          ],
-        },
-      },
-      server: serverCfg,
-      debug,
-    }
-  );
+function parseRequest(payload, cb) {
+  const protocol = {
+    _kex: { sessionID },
+    _authsQueue: [],
+    _handlers: {
+      USERAUTH_REQUEST: mustCall((self, user, service, method, data) => {
+        cb(data);
+      }),
+    },
+  };
+  handlers[MESSAGE.USERAUTH_REQUEST](protocol, payload);
+}
 
-  server.on('connection', mustCall((conn) => {
-    conn.on('authentication', mustCall((ctx) => {
-      if (ctx.method === 'none')
-        return ctx.reject();
+for (const method of [ 'publickey', 'hostbased' ]) {
+  for (const [ keyAlgo, sigAlgo ] of [
+    // The signature uses the algorithm requested
+    [ 'ssh-rsa', 'ssh-rsa' ],
+    [ 'rsa-sha2-256', 'rsa-sha2-256' ],
+    [ 'rsa-sha2-512', 'rsa-sha2-512' ],
+    // The signature uses another RSA signature algorithm
+    [ 'ssh-rsa', 'rsa-sha2-256' ],
+    [ 'ssh-rsa', 'rsa-sha2-512' ],
+    [ 'rsa-sha2-256', 'rsa-sha2-512' ],
+  ]) {
+    const desc = `${method}: '${keyAlgo}' requested, signed with '${sigAlgo}'`;
+    parseRequest(userauthRequest(method, keyAlgo, sigAlgo), (data) => {
+      assert.strictEqual(data.keyAlgo, 'ssh-rsa', desc);
+      assert.strictEqual(data.hashAlgo || 'sha1', HASH_ALGOS[sigAlgo], desc);
+      assert(key.verify(data.blob, data.signature, data.hashAlgo),
+             `${desc}: signature does not verify`);
+    });
+  }
 
-      assert(ctx.method === 'publickey',
-             `Wrong auth method: ${ctx.method}`);
-
-      if (ctx.signature) {
-        const result =
-          clientKey.key.verify(ctx.blob, ctx.signature, ctx.hashAlgo);
-        assert(result === true,
-               `Could not verify publickey signature (hashAlgo: ${ctx.hashAlgo})`);
-      }
-      ctx.accept();
-    }, 3)).on('ready', mustCall(() => {
-      conn.end();
-    }));
-  }));
+  // A signature naming a non-RSA algorithm is left alone
+  {
+    const desc = `${method}: RSA signature named 'ssh-ed25519'`;
+    const payload =
+      userauthRequest(method, 'rsa-sha2-256', 'rsa-sha2-256', 'ssh-ed25519');
+    parseRequest(payload, (data) => {
+      assert.strictEqual(data.hashAlgo, 'sha256', desc);
+      assert(!key.verify(data.blob, data.signature, data.hashAlgo),
+             `${desc}: signature header was removed`);
+    });
+  }
 }

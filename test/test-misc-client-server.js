@@ -1353,7 +1353,7 @@ const setup = setupSimple.bind(undefined, debug);
 }
 
 {
-  const { DISCONNECT_REASON } = require('../lib/protocol/constants.js');
+  const { utils: { DISCONNECT_REASON } } = require('../lib/index.js');
   const { client, server } = setup_(
     'Server disconnect with custom reason and message',
     {

@@ -59,8 +59,10 @@ For example: `1.17.0-ordin.1`, `1.17.0-ordin.2`, etc.
 
 Changes in this fork beyond upstream:
 
-- Server-side `conn.openssh_authAgent()` for agent forwarding
-- SFTP `destroy()` sends `exit-status` and `EOF` before channel close
-- `disconnect()` supports custom reason, message, and language parameters
+- Server-side `conn.openssh_authAgent()` for agent forwarding (upstream PR mscdex/ssh2#1468)
+- `end()` on the client and server takes a disconnect reason, message and language; reason codes exported as `utils.DISCONNECT_REASON` (upstream PR mscdex/ssh2#1541)
+- RFC 8332: RSA signatures that name a different RSA signature algorithm than the request (e.g. libssh/TablePlus) verify (upstream PR mscdex/ssh2#1507)
 - TypeScript type declarations
 - Server `proxyProtocol` option: reads a PROXY protocol v1/v2 header (e.g. from an AWS NLB) and reports the real client address as `info.ip`, with the proxy's address as `info.proxyAddress`. Connections that error before the header is read are closed instead of crashing the process.
+
+Landed upstream (no longer fork changes): SFTP `destroy()` sends `exit-status` and `EOF` before channel close (mscdex/ssh2#1492, in v2.0.0).
