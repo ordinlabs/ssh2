@@ -62,6 +62,7 @@ Changes in this fork beyond upstream:
 - Server-side `conn.openssh_authAgent()` for agent forwarding (upstream PR mscdex/ssh2#1468)
 - `end()` on the client and server takes a disconnect reason, message and language; reason codes exported as `utils.DISCONNECT_REASON` (upstream PR mscdex/ssh2#1541)
 - RFC 8332: RSA signatures that name a different RSA signature algorithm than the request (e.g. libssh/TablePlus) verify (upstream PR mscdex/ssh2#1507)
+- Client env requests: an empty `env` no longer hangs `exec()`/`shell()`, each variable gets its own reply, and a refused variable is not an error (regression in upstream 2.0.0)
 - TypeScript type declarations
 - Server `proxyProtocol` option: reads a PROXY protocol v1/v2 header (e.g. from an AWS NLB) and reports the real client address as `info.ip`, with the proxy's address as `info.proxyAddress`. Connections that error before the header is read are closed instead of crashing the process.
 
